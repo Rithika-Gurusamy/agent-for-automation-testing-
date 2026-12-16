@@ -17,6 +17,52 @@ from browser.browser_state import DOMElementSnapshot
 
 
 
+class DOMInspectionResult(BaseModel):
+    
+
+    model_config = ConfigDict(extra="forbid")
+
+    page_title: str = ""
+    current_url: str = ""
+    visible_text: str = ""
+    elements: list[DOMElementSnapshot] = Field(default_factory=list)
+    buttons: list[DOMElementSnapshot] = Field(default_factory=list)
+    links: list[DOMElementSnapshot] = Field(default_factory=list)
+    input_fields: list[DOMElementSnapshot] = Field(default_factory=list)
+    textareas: list[DOMElementSnapshot] = Field(default_factory=list)
+    select_elements: list[DOMElementSnapshot] = Field(default_factory=list)
+    checkboxes: list[DOMElementSnapshot] = Field(default_factory=list)
+    radio_buttons: list[DOMElementSnapshot] = Field(default_factory=list)
+    other_elements: list[DOMElementSnapshot] = Field(default_factory=list)
+    dom_fingerprint: str = ""
+    total_elements_captured: int = 0
+    truncated: bool = False
+
+
+def compute_dom_fingerprint(
+    url: str,
+    title: str,
+    elements: list[DOMElementSnapshot],
+) -> str:
+    """Compute a stable fingerprint for detecting page or DOM state changes."""
+    signature_items = [
+        (
+            el.ref_id,
+            el.tag,
+            el.role or "",
+            el.accessible_name or el.label or el.placeholder or el.text or "",
+            el.is_enabled,
+            el.is_checked,
+            el.selected_value or "",
+        )
+        for el in elements[:100]
+    ]
+    payload = json.dumps(
+        {"url": url, "title": title, "elements": signature_items},
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
 class DOMInspector:
     """Extracts compact, categorized DOM observations through BrowserController."""
 
