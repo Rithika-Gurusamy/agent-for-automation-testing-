@@ -1,0 +1,55 @@
+"""Module 2: Playwright Browser Controller, Actions, and State."""
+
+from browser.browser_actions import (
+    BrowserAction,
+    BrowserActionType,
+    ElementReference,
+    ScrollDirection,
+)
+from browser.browser_controller import BrowserController
+from browser.browser_state import (
+    ActionExecutionResult,
+    ActionValidationError,
+    AmbiguousElementError,
+    BrowserCrashError,
+    BrowserError,
+    BrowserLaunchError,
+    BrowserState,
+    BrowserTimeoutError,
+    ConfirmationRequiredError,
+    DOMElementSnapshot,
+    DetachedElementError,
+    DialogRecord,
+    DialogType,
+    ElementNotFoundError,
+    NavigationPolicy,
+    PageClosedError,
+    TabInfo,
+    UnauthorizedNavigationError,
+)
+
+__all__ = [
+    "ActionExecutionResult",
+    "ActionValidationError",
+    "AmbiguousElementError",
+    "BrowserAction",
+    "BrowserActionType",
+    "BrowserController",
+    "BrowserCrashError",
+    "BrowserError",
+    "BrowserLaunchError",
+    "BrowserState",
+    "BrowserTimeoutError",
+    "ConfirmationRequiredError",
+    "DOMElementSnapshot",
+    "DetachedElementError",
+    "DialogRecord",
+    "DialogType",
+    "ElementNotFoundError",
+    "ElementReference",
+    "NavigationPolicy",
+    "PageClosedError",
+    "ScrollDirection",
+    "TabInfo",
+    "UnauthorizedNavigationError",
+]
