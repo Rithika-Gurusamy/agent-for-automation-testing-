@@ -438,3 +438,266 @@ class BrowserAgentApplication:
 
 _SPREADSHEET_EXTENSIONS = (".xlsx", ".xlsm", ".ods", ".csv")
 
+
+def find_workspace_spreadsheets(directory: Path = Path(".")) -> list[Path]:
+    """Return non-temporary spreadsheet files in ``directory/testcases`` and ``directory``."""
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for search_dir in (directory / "testcases", directory):
+        if not search_dir.is_dir():
+            continue
+        for entry in sorted(search_dir.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(("~$", ".~", ".")):
+                continue
+            if entry.suffix.lower() in _SPREADSHEET_EXTENSIONS:
+                resolved = entry.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(entry)
+    return found
+
+
+def resolve_batch_file(target: str, base_dir: Path = Path(".")) -> Path:
+    """Resolve a configured spreadsheet filename or path in ``base_dir`` or ``base_dir/testcases``."""
+    cleaned = str(target or "").strip().strip('"').strip("'")
+    if not cleaned:
+        raise SpreadsheetError("BATCH_FILE is empty.")
+
+    candidate = Path(cleaned)
+    search_candidates: list[Path] = []
+    if candidate.is_absolute():
+        search_candidates.append(candidate)
+    else:
+        search_candidates.append(base_dir / candidate)
+        if candidate.parent == Path("."):
+            search_candidates.append(base_dir / "testcases" / candidate)
+
+    for path in search_candidates:
+        if path.is_file():
+            if path.suffix.lower() not in _SPREADSHEET_EXTENSIONS:
+                supported = ", ".join(_SPREADSHEET_EXTENSIONS)
+                raise SpreadsheetError(
+                    f"Configured BATCH_FILE '{cleaned}' does not have a supported extension ({supported})."
+                )
+            return path
+
+    available = find_workspace_spreadsheets(base_dir)
+    hint = (
+        " Available spreadsheets: " + ", ".join(p.name for p in available) + "."
+        if available
+        else ""
+    )
+    raise SpreadsheetError(
+        f"Configured BATCH_FILE '{cleaned}' was not found in '{base_dir}' or '{base_dir / 'testcases'}'.{hint}"
+    )
+
+
+def _display_relative_path(path: Path, base_dir: Path) -> str:
+    try:
+        return str(path.relative_to(base_dir))
+    except ValueError:
+        return path.name
+
+
+def _build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Autonomous AI Browser Agent powered by Playwright and Ollama."
+    )
+    parser.add_argument(
+        "-i",
+        "--instruction",
+        type=str,
+        default=None,
+        help="Run a single natural-language instruction and exit.",
+    )
+    parser.add_argument(
+        "--batch",
+        "--excel",
+        "--spreadsheet",
+        dest="batch",
+        type=str,
+        default=None,
+        help="Path to a .ods, .xlsx, or .csv spreadsheet of instructions to execute in batch.",
+    )
+    parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        help="Optional output path for updated batch spreadsheet (defaults to updating --batch in place).",
+    )
+    parser.add_argument(
+        "--sheet",
+        type=str,
+        default=None,
+        help="Optional worksheet name for --batch execution.",
+    )
+    parser.add_argument(
+        "--rows",
+        type=str,
+        default=None,
+        help="Optional 1-based row filter for --batch (e.g. '2,3' or '6-10').",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Optional maximum number of batch test cases to run.",
+    )
+    parser.add_argument(
+        "--url",
+        type=str,
+        default=None,
+        help="Optional starting URL (defaults to NAVFORMS_URL).",
+    )
+    parser.add_argument(
+        "--auto-login",
+        action="store_true",
+        help="Automatically authenticate when a login page is detected before the task.",
+    )
+    parser.add_argument(
+        "--max-steps",
+        type=int,
+        default=40,
+        help="Maximum observe-reason-act-verify steps per task (default: 40).",
+    )
+    parser.add_argument(
+        "--env-file",
+        type=str,
+        default=None,
+        help="Optional path to a .env configuration file.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Validate configuration and check Ollama connectivity, then exit.",
+    )
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        help="Force interactive prompt mode even if a spreadsheet exists in the folder.",
+    )
+    parser.add_argument(
+        "--keep-screenshots",
+        action="store_true",
+        help="Keep the screenshots folder after a batch spreadsheet run completes.",
+    )
+    return parser
+
+
+async def _run_batch_cli(
+    app: BrowserAgentApplication,
+    sheet_path: Path,
+    args: argparse.Namespace,
+) -> int:
+    try:
+        row_filter = parse_row_filter(args.rows)
+        batch_res = await app.execute_batch(
+            sheet_path,
+            output_path=Path(args.output) if args.output else None,
+            sheet_name=args.sheet,
+            row_filter=row_filter,
+            limit=args.limit,
+            start_url=args.url,
+            auto_login=args.auto_login,
+            cleanup_screenshots=not args.keep_screenshots,
+        )
+        return 0 if (batch_res.failed == 0 and batch_res.blocked == 0) else 1
+    except (SpreadsheetError, LLMClientError) as exc:
+        app.terminal.error(str(exc))
+        return 1
+
+
+async def async_main(argv: Optional[Sequence[str]] = None) -> int:
+    """Async CLI entry point."""
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    console = Console()
+
+    try:
+        use_override = bool(args.env_file) or Path(".env").is_file()
+        config = load_config(env_path=args.env_file, override=use_override)
+    except ConfigurationError as exc:
+        console.print(f"[bold red][ERROR][/bold red] Configuration error: {exc}")
+        return 1
+
+    async with BrowserAgentApplication(config, console=console, max_steps=args.max_steps) as app:
+        if args.check:
+            app.terminal.print_startup_banner(config)
+            try:
+                await app.check_connectivity()
+                return 0
+            except LLMClientError as exc:
+                app.terminal.error(str(exc))
+                return 1
+
+        if args.batch:
+            app.terminal.print_startup_banner(config)
+            return await _run_batch_cli(app, Path(args.batch), args)
+
+        if args.instruction:
+            app.terminal.print_startup_banner(config)
+            report, _, _ = await app.execute_instruction(
+                args.instruction,
+                start_url=args.url,
+                auto_login=args.auto_login,
+            )
+            return 0 if report.status in {ReportStatus.SUCCESS, ReportStatus.PARTIAL_SUCCESS} else 1
+
+        if not args.interactive:
+            cwd = Path.cwd()
+            configured_batch = (BATCH_FILE or "").strip()
+            if configured_batch:
+                app.terminal.print_startup_banner(config)
+                try:
+                    chosen_sheet = resolve_batch_file(configured_batch, cwd)
+                except SpreadsheetError as exc:
+                    app.terminal.error(str(exc))
+                    return 1
+                rel_display = _display_relative_path(chosen_sheet, cwd)
+                app.terminal.info(
+                    f"Using configured spreadsheet '{rel_display}' (BATCH_FILE in main.py)."
+                )
+                return await _run_batch_cli(app, chosen_sheet, args)
+
+            spreadsheets = find_workspace_spreadsheets(cwd)
+            if len(spreadsheets) == 1:
+                chosen_sheet = spreadsheets[0]
+                rel_display = _display_relative_path(chosen_sheet, cwd)
+                app.terminal.print_startup_banner(config)
+                app.terminal.info(
+                    f"Detected spreadsheet '{rel_display}'. Starting batch execution."
+                )
+                return await _run_batch_cli(app, chosen_sheet, args)
+            elif len(spreadsheets) > 1:
+                app.terminal.print_startup_banner(config)
+                app.terminal.info("Multiple spreadsheets found in folder:")
+                for idx, sp in enumerate(spreadsheets, start=1):
+                    app.terminal.console.print(f"  {idx}. {_display_relative_path(sp, cwd)}")
+                try:
+                    choice = app.terminal.console.input(
+                        "Enter spreadsheet number to run (or press Enter for interactive mode): "
+                    ).strip()
+                except (EOFError, KeyboardInterrupt):
+                    return 0
+                if choice.lower() in {"exit", "quit", "q"}:
+                    return 0
+                if choice.isdigit() and 1 <= int(choice) <= len(spreadsheets):
+                    return await _run_batch_cli(app, spreadsheets[int(choice) - 1], args)
+
+        await app.run_interactive(start_url=args.url, auto_login=args.auto_login)
+        return 0
+
+
+def main() -> int:
+    """Synchronous CLI wrapper."""
+    try:
+        return asyncio.run(async_main())
+    except KeyboardInterrupt:
+        print("\nInterrupted. Exiting.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
